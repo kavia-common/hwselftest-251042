@@ -52,10 +52,6 @@
 /* enable RF APIs */
 #define RF4CE_API          // select particular rf4ceMgr API (RF4CE_GENMSO_API, RF4CE_API, RF4CE_GPMSO_API)
 
-#if defined(USE_RF4CEMGR)
-#include "rf4ceMgr.h"
-#endif
-
 #if defined(USE_CTRLMGR)
 #include "ctrlm_ipc.h"
 #endif
@@ -87,14 +83,9 @@ static int checkOnlyPairing = 0;
  * LOCAL FUNCTION PROTOTYPES
  *****************************************************************************/
 static int rf4ce_supported(void);
-#if defined(USE_RF4CEMGR)
-static int checkRf4ceStatusViaRf4ceMgr();
-#endif
 #if defined(USE_CTRLMGR)
 static int checkRf4ceChipStatus();
 static int checkRf4ceStatusViaCtrlMgr();
-#endif
-#if defined(USE_RF4CEMGR) || defined(USE_CTRLMGR)
 static int verifyRf4ceStatus(uint16_t paired, uint16_t max_paired, uint16_t channel);
 static int checkRCULastKeyInfo();
 #endif
@@ -120,7 +111,7 @@ static int rf4ce_supported(void)
     return WA_UTILS_FILEOPS_OptionSupported(DEV_CONFIG_FILE_PATH, FILE_MODE, RF4CE_OPTION_STR, RF4CE_AVAILABLE_STR);
 }
 
-#if defined(USE_RF4CEMGR) || defined(USE_CTRLMGR)
+#if defined(USE_CTRLMGR)
 /*  returns: 0 bad, 1 good */
 static int verifyRf4ceStatus(uint16_t paired, uint16_t max_paired, uint16_t channel)
 {
@@ -230,97 +221,7 @@ static int checkRCULastKeyInfo()
 
     return result;
 }
-#endif /* defined(USE_RF4CEMGR) || defined(USE_CTRLMGR) */
-
-#if defined(USE_RF4CEMGR)
-/*  returns: -1 comm error, 0 bad, 1 good */
-static int checkRf4ceStatusViaRf4ceMgr()
-{
-    IARM_Result_t iarm_result = IARM_RESULT_IPCCORE_FAIL;
-    int is_connected = 0;
-    int result = -1;
-
-    WA_ENTER("checkRf4ceStatusViaRf4ceMgr()\n");
-
-    /* Switch to the selected RF4CE API */
-    #if defined (RF4CE_GENMSO_API)
-        #define RFAPI_MGR_NAME        IARM_BUS_RFMGR_NAME
-        #define RFAPI_REQUEST_NAME    IARM_BUS_RFMGR_MsgRequest
-        #define RFAPI_REQUEST_PARAM_T IARM_Bus_RfMgr_MsgRequest_Param_t
-        #define RFAPI_MSG_RFSTATUS_T  MSOBusAPI_RfStatus_t
-        #define RFAPI_MSG_RFSTATUS_ID MSOBusAPI_MsgId_GetRfStatus
-        #define RFAPI_MAX_REMOTES     (MSO_BUS_API_MAX_BINDED_REMOTES-1)
-    #elif defined(RF4CE_API)
-        #define RFAPI_MGR_NAME        IARM_BUS_RF4CEMGR_NAME
-        #define RFAPI_REQUEST_NAME    IARM_BUS_RF4CEMGR_MsgRequest
-        #define RFAPI_REQUEST_PARAM_T IARM_Bus_rf4ceMgr_MsgRequest_Param_t
-        #define RFAPI_MSG_RFSTATUS_T  rf4ce_RfStatus_t
-        #define RFAPI_MSG_RFSTATUS_ID rf4ce_MsgId_GetRfStatus
-        #define RFAPI_MAX_REMOTES     (RF4CE_MAX_BINDED_REMOTES-1)
-    #elif defined(RF4CE_GPMSO_API)
-        #define RFAPI_MGR_NAME        IARM_BUS_GPMGR_NAME
-        #define RFAPI_REQUEST_NAME    IARM_BUS_GPMGR_API_MsgRequest
-        #define RFAPI_REQUEST_PARAM_T IARM_Bus_GpMgr_MsgRequest_Param_t
-        #define RFAPI_MSG_RFSTATUS_T  gpMSOBusAPI_RfStatus_t
-        #define RFAPI_MSG_RFSTATUS_ID gpMSOBusAPI_MsgId_GetRfStatus
-        #define RFAPI_MAX_REMOTES     (GP_MSO_BUS_API_MAX_BINDED_REMOTES-1)
-    #else
-        #error "No RF4CEMGR API defined"
-    #endif
-
-    iarm_result = IARM_Bus_IsConnected(RFAPI_MGR_NAME, &is_connected);
-    if (iarm_result != IARM_RESULT_SUCCESS)
-        WA_DBG("checkRf4ceStatusViaRf4ceMgr(): IARM_Bus_IsConnected('%s') failed\n", RFAPI_MGR_NAME);
-
-    if (is_connected)
-    {
-        RFAPI_REQUEST_PARAM_T *param = NULL;
-
-        WA_DBG("checkRf4ceStatusViaRf4ceMgr(): attempting to verify RF interface via %s...\n", RFAPI_MGR_NAME);
-
-        iarm_result = IARM_Malloc(IARM_MEMTYPE_PROCESSLOCAL, sizeof(*param), (void**)&param);
-        if ((iarm_result == IARM_RESULT_SUCCESS) && param)
-        {
-            memset(param, 0, sizeof(*param));
-            param->msg.msgId  = RFAPI_MSG_RFSTATUS_ID;
-            param->msg.length = sizeof(RFAPI_MSG_RFSTATUS_T);
-            param->msg.index = 0;
-
-            WA_DBG("checkRf4ceStatusViaRf4ceMgr(): IARM_Bus_Call('%s', '%s', ...)\n", RFAPI_MGR_NAME, RFAPI_REQUEST_NAME);
-            iarm_result = IARM_Bus_Call(RFAPI_MGR_NAME, RFAPI_REQUEST_NAME, (void *)param, sizeof(*param));
-            if (iarm_result == IARM_RESULT_SUCCESS)
-            {
-                if ((param->msg.msgId == RFAPI_MSG_RFSTATUS_ID) && (param->msg.length == sizeof(RFAPI_MSG_RFSTATUS_T)))
-                {
-                    RFAPI_MSG_RFSTATUS_T *status = (RFAPI_MSG_RFSTATUS_T *)&param->msg.msg;
-                    result = verifyRf4ceStatus(status->nbrBindRemotes, RFAPI_MAX_REMOTES, status->activeChannel.Number);
-                }
-                else
-                    WA_ERROR("checkRf4ceStatusViaRf4ceMgr(): unexpected status retured by %s\n", RFAPI_MGR_NAME);
-            }
-            else
-                WA_ERROR("checkRf4ceStatusViaRf4ceMgr(): IARM_Bus_Call() returned %i\n", iarm_result);
-
-            IARM_Free(IARM_MEMTYPE_PROCESSLOCAL, param);
-        }
-        else
-            WA_ERROR("checkRf4ceStatusViaRf4ceMgr(): IARM_Malloc() failed\n");
-    }
-    else
-        WA_INFO("checkRf4ceStatusViaRf4ceMgr(): %s not available\n", RFAPI_MGR_NAME);
-
-    #undef RFAPI_MGR_NAME
-    #undef RFAPI_REQUEST_NAME
-    #undef RFAPI_REQUEST_PARAM_T
-    #undef RFAPI_MSG_RFSTATUS_T
-    #undef RFAPI_MSG_RFSTATUS_ID
-    #undef RFAPI_MAX_REMOTES
-
-    WA_RETURN("checkRf4ceStatusViaRf4ceMgr(): return code: %d\n", result);
-
-    return result;
-}
-#endif /* defined(USE_RF4CEMGR) */
+#endif /* defined(USE_CTRLMGR) */
 
 #if defined(USE_CTRLMGR)
 /*  returns: -1 comm error, 0 bad, 1 good */
@@ -529,10 +430,6 @@ static int checkRf4ceStatus(void)
     int result = -1;
 
     WA_ENTER("checkRf4ceStatus()\n");
-
-#if defined(USE_RF4CEMGR)
-    result = checkRf4ceStatusViaRf4ceMgr();
-#endif
 
 #if defined(USE_CTRLMGR)
     /* Try CtrlMgr if Rf4ceMgr was not accessible */
